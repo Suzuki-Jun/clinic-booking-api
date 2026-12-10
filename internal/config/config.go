@@ -28,7 +28,7 @@ func Load() (Config, error) {
 	databaseURL := getEnvOrDefault("DATABASE_URL", defaultDatabaseURL)
 
 	if strings.Contains(port, ":") {
-		return Config{}, fmt.Errorf("APP_PORT must be a port number without colon: %q", port)
+		return Config{}, fmt.Errorf("APP_PORT にはコロンを含めないポート番号を指定してください: %q", port)
 	}
 
 	return Config{

@@ -38,7 +38,8 @@
 │   │   ├── clock.go                     # 現在時刻取得インターフェース
 │   │   └── ticket/
 │   │       ├── ticket.go                # 集約ルート / Entity（Call, Cancel, Complete, MarkNoShow）
-│   │       ├── value_objects.go         # Value Object（TicketID, QueueDate, TicketNumber, PatientName, Status）
+│   │       ├── value_objects.go         # Value Object（TicketID, QueueDate, TicketNumber, PatientID, Status）
+│   │       ├── patient_id_validator.go  # PatientIDValidator（クリニックごとの診察券番号ポリシー）
 │   │       ├── repository.go            # Repository インターフェース
 │   │       └── errors.go                # ドメインエラー
 │   ├── application/                     # アプリケーション層（ユースケース・Tx制御）
@@ -64,7 +65,9 @@
 
 ### DDD設計方針
 - **集約ルート（Aggregate Root）**: `Ticket` を集約ルートとする。1日の全チケットを1集約（`DailyQueue`）にすると同時受付時のロック競合が大きくなるため、整理番号の連番整合性は DB の日別採番テーブル（`daily_counters`）と一意制約で担保する。
-- **値オブジェクト（Value Object）**: `TicketID`, `QueueDate`, `TicketNumber`（1以上）, `PatientName`（前後空白除去後 1〜100 文字）, `Status` に不変条件とバリデーションを閉じ込める。
+- **値オブジェクト（Value Object）**: `TicketID`, `QueueDate`, `TicketNumber`（1以上）, `PatientID`, `Status` に不変条件とバリデーションを閉じ込める。
+- **ドメインポリシー（Policy / Validator）**: 診察券番号（`PatientID`）の形式はクリニックごとに異なるため、`PatientIDValidator` インターフェースで抽象化する。標準実装として `NumericPatientIDValidator`（半角数字 1〜20桁）を提供する。
+- **二重受付防止ルール**: 同一受付日に同じ `patient_id` でアクティブなチケット（`waiting` または `called`）が既に存在する場合、新規受付を拒否する（`409 Conflict`）。DB層でも部分一意インデックスで同時実行時の重複を防止する。
 - **ドメインメソッド**: 状態遷移ルール（`Call`, `Cancel`, `Complete`, `MarkNoShow`）は `Ticket` エンティティ自身が持ち、不正な遷移時はドメインエラーを返す。
 - **アプリケーション層**: ドメインロジックを持たず、トランザクション境界の制御とリポジトリ／エンティティの協調（オーケストレーション）に専念する。
 
@@ -87,12 +90,13 @@
 | `id` | `UUID` | `PRIMARY KEY` | チケットID |
 | `queue_date` | `DATE` | `NOT NULL` | 受付日（`YYYY-MM-DD`） |
 | `ticket_number` | `INTEGER` | `NOT NULL` | 当日の整理番号（1始まり） |
-| `patient_name` | `VARCHAR(100)` | `NOT NULL` | 患者名 |
+| `patient_id` | `VARCHAR(64)` | `NOT NULL` | 診察券番号（形式は `PatientIDValidator` で検証、標準は半角数字 1〜20桁） |
 | `status` | `VARCHAR(20)` | `NOT NULL` | 状態（後述） |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 作成日時 |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新日時 |
 
 - ユニーク制約: `UNIQUE (queue_date, ticket_number)`
+- 部分ユニークインデックス（二重受付防止）: `UNIQUE INDEX uq_tickets_active_patient_per_day ON tickets (queue_date, patient_id) WHERE status IN ('waiting', 'called')`
 - インデックス: `INDEX idx_tickets_queue_date_status_number (queue_date, status, ticket_number)`
 
 ---
@@ -121,7 +125,7 @@
 {
   "error": {
     "code": "INVALID_STATUS_TRANSITION",
-    "message": "cannot transition from done to canceled"
+    "message": "チケットのステータス遷移が許可されていません: done から canceled へは遷移できません"
   }
 }
 ```
@@ -155,17 +159,18 @@
 - Request:
 ```json
 {
-  "patient_name": "山田 太郎"
+  "patient_id": "0000123456"
 }
 ```
-- バリデーション: `patient_name` は必須・前後空白除去後に 1〜100 文字
+- バリデーション: `patient_id` は必須・`PatientIDValidator` に適合すること（標準：半角数字 1〜20桁）
+- 二重受付防止: 当日に同じ `patient_id` で `waiting` または `called` のチケットがある場合は `409 Conflict`（`code: "DUPLICATE_ACTIVE_TICKET"`）
 - `201 Created`
 ```json
 {
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "queue_date": "2026-12-08",
   "ticket_number": 18,
-  "patient_name": "山田 太郎",
+  "patient_id": "0000123456",
   "status": "waiting",
   "ahead_count": 5,
   "created_at": "2026-12-08T09:30:00+09:00",
