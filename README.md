@@ -1,9 +1,87 @@
 # clinic-booking-api
 
-病院・クリニック予約システムのバックエンドAPI。
+クリニック全体を対象とした**順番待ち制（整理券方式）**の予約バックエンドAPI。
+Go（Gin + pgx/v5）と PostgreSQL を用い、**DDD 4層アーキテクチャ**で設計・実装しています。
 
-## 開発環境の起動
+詳細な仕様は [docs/spec.md](./docs/spec.md) を参照してください。
+
+## アーキテクチャ（DDD 4層構成）
+
+```text
+cmd/api/main.go               # エントリポイント・DI接続・グレースフルシャットダウン
+internal/
+├── config/                   # 環境変数読み込み
+├── domain/                   # ドメイン層（Ticket集約・値オブジェクト・PatientIDValidator・Repository定義）
+├── application/              # アプリケーション層（ユースケース・TransactionManager抽象化・DTO）
+├── infrastructure/           # インフラ層（PostgreSQLリポジトリ・TxManager・JSTClock）
+└── presentation/http/        # プレゼンテーション層（Ginルーター・ハンドラー・エラーマッピング）
+migrations/001_init.sql       # PostgreSQL 初期スキーマ（daily_counters, tickets）
+test/e2e/api_test.go          # API全体のE2Eシナリオテスト
+```
+
+## 起動手順
+
+### 1. PostgreSQL の起動（Docker Compose）
+
+```bash
+docker compose up -d --wait
+```
+
+初回起動時に `migrations/001_init.sql` が自動適用されます。
+
+### 2. APIサーバの起動
+
+デフォルトでは `localhost:5432` の開発用 PostgreSQL に接続し、ポート `8080` で待ち受けます（設定例は `.env.example` を参照）。
 
 ```bash
 go run ./cmd/api
+```
+
+## テストの実行
+
+```bash
+# 全単体テスト + インメモリE2Eテスト
+go test -v ./...
+
+# PostgreSQL を使った統合テスト & E2Eテストも実行する場合
+TEST_DATABASE_URL="postgres://clinic:clinic_password@localhost:5432/clinic_booking?sslmode=disable" go test -v ./...
+```
+
+## APIエンドポイント一覧と動作確認例
+
+| メソッド | パス | 説明 |
+| --- | --- | --- |
+| `GET` | `/health` | ヘルスチェック |
+| `GET` | `/api/queue/status` | 当日の待ち人数・呼び出し中番号を確認 |
+| `POST` | `/api/tickets` | 順番待ち受付（整理番号発行） |
+| `GET` | `/api/tickets/:id` | 自分のチケット状態・待ち人数を確認 |
+| `POST` | `/api/tickets/:id/cancel` | 待機中のチケットをキャンセル |
+| `GET` | `/api/admin/tickets` | 受付一覧を取得（`?date=YYYY-MM-DD&status=...`） |
+| `POST` | `/api/admin/tickets/next` | 次の待機中患者を呼び出す |
+| `PATCH` | `/api/admin/tickets/:id/status` | ステータス更新（`done` / `no_show` 等） |
+
+### `curl` での動作確認フロー
+
+```bash
+# 1. ヘルスチェック
+curl -s http://localhost:8080/health
+
+# 2. 患者が順番待ち登録（診察券番号: 半角数字 1〜20桁）
+curl -s -X POST http://localhost:8080/api/tickets \
+  -H "Content-Type: application/json" \
+  -d '{"patient_id":"0000123456"}'
+
+# 3. 現在の待ち状況確認
+curl -s http://localhost:8080/api/queue/status
+
+# 4. 受付スタッフが次の患者を呼び出す
+curl -s -X POST http://localhost:8080/api/admin/tickets/next
+
+# 5. 受付スタッフが診察完了に更新（<TICKET_ID> を登録時の id に置換）
+curl -s -X PATCH http://localhost:8080/api/admin/tickets/<TICKET_ID>/status \
+  -H "Content-Type: application/json" \
+  -d '{"status":"done"}'
+
+# 6. 当日の受付一覧確認
+curl -s http://localhost:8080/api/admin/tickets
 ```
