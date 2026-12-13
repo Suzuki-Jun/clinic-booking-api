@@ -48,6 +48,30 @@ go test -v ./...
 TEST_DATABASE_URL="postgres://clinic:clinic_password@localhost:5432/clinic_booking?sslmode=disable" go test -v -p 1 ./...
 ```
 
+## ローカル Git フック & テストタスク（Lefthook）
+
+[lefthook.yml](./lefthook.yml) により、`git commit` / `git push` 時の自動チェックと、DB込みテストのワンコマンド実行を行えます。
+
+### セットアップ
+
+```bash
+# lefthook のインストール（Go 経由）
+go install github.com/evilmartians/lefthook@latest
+
+# Git フックを有効化
+lefthook install
+```
+
+### 定義されているフック・タスク
+
+- **`pre-commit`**（`git commit` 時に自動実行）：ステージされた `.go` ファイルの `gofmt` チェック、`go vet ./...`
+- **`pre-push`**（`git push` 時に自動実行）：DB不要の単体テスト（`go test -count=1 ./...`）
+- **`test`**（手動実行）：Docker で PostgreSQL を起動し、統合テスト・E2Eテストを含めて一括実行
+
+```bash
+lefthook run test
+```
+
 ## APIエンドポイント一覧と動作確認例
 
 | メソッド | パス | 説明 |
