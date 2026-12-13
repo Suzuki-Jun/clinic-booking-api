@@ -22,7 +22,7 @@
 
 - **言語**: Go 1.25+
 - **Webフレームワーク**: Gin (`github.com/gin-gonic/gin`)
-- **DB**: PostgreSQL 16（Docker Compose）
+- **DB**: PostgreSQL 18（Docker Compose）
 - **DBドライバ**: `pgx/v5` (`pgxpool`)
 
 依存の方向は常に **外側 → 内側（`domain`）** とし、`domain` 層は Gin や `pgx` などの外部ライブラリに一切依存しない。
@@ -231,7 +231,7 @@
 
 ## 6. 実装ステップ
 
-1. **環境構築**: `compose.yaml`（PostgreSQL 16）、マイグレーションSQL、設定読み込み（`internal/config`）
+1. **環境構築**: `compose.yaml`（PostgreSQL 18）、マイグレーションSQL、設定読み込み（`internal/config`）
 2. **ドメイン層（`internal/domain`）**: 値オブジェクト、`Ticket` 集約（状態遷移メソッド）、Repository インターフェース、ドメイン単体テスト
 3. **アプリケーション層（`internal/application`）**: `TransactionManager` インターフェース、ユースケース実装、モックを使った単体テスト
 4. **インフラ層（`internal/infrastructure`）**: `pgx/v5` による PostgreSQL リポジトリ（日別採番・`FOR UPDATE SKIP LOCKED`）、`TxManager`、`JSTClock`
