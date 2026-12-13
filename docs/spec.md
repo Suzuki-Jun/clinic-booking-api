@@ -7,11 +7,12 @@
 ### MVPに含めるもの
 - 患者向け：待ち状況の確認、順番待ち受付（整理番号発行）、自分の番号・待ち人数確認、キャンセル
 - 管理（受付スタッフ）向け：当日の受付一覧確認、次の患者の呼び出し、診察完了・不在などのステータス更新
+- 管理者認証・認可：Firebase Authentication の ID トークン検証および Custom Claim（`role: "admin"`）による `/api/admin/*` の保護
 - 1日単位（`Asia/Tokyo` の日付ごと）で整理番号を `1` から連番採番
 - PostgreSQL を用いたデータ永続化（同時アクセスでも番号が重複しない採番・呼び出し）
 
-### MVPでは対象外（将来拡張）
-- ユーザー認証・管理者認証（JWT / セッション等）
+### 将来拡張
+- 患者向け認証（必要に応じて）
 - 午前診・午後診の区分、受付開始／終了の開閉機能
 - 医師ごと・診療科ごとのキュー分離
 - 呼び出し通知（メール・LINE・SMS等）
@@ -20,10 +21,11 @@
 
 ## 2. 技術スタック・アーキテクチャ（DDD 4層構成）
 
-- **言語**: Go 1.25+
+- **言語**: Go 1.26+
 - **Webフレームワーク**: Gin (`github.com/gin-gonic/gin`)
 - **DB**: PostgreSQL 18（Docker Compose）
 - **DBドライバ**: `pgx/v5` (`pgxpool`)
+- **認証基盤**: Firebase Authentication（`firebase.google.com/go/v4/auth`）
 
 依存の方向は常に **外側 → 内側（`domain`）** とし、`domain` 層は Gin や `pgx` などの外部ライブラリに一切依存しない。
 
@@ -36,6 +38,10 @@
 │   ├── config/                          # 環境変数読み込み
 │   ├── domain/                          # ドメイン層（純粋なGo・ビジネスルール）
 │   │   ├── clock.go                     # 現在時刻取得インターフェース
+│   │   ├── auth/
+│   │   │   ├── identity.go              # Role（admin判定）・Identity 値オブジェクト
+│   │   │   ├── verifier.go              # TokenVerifier インターフェース
+│   │   │   └── errors.go                # 認証・認可ドメインエラー
 │   │   └── ticket/
 │   │       ├── ticket.go                # 集約ルート / Entity（Call, Cancel, Complete, MarkNoShow）
 │   │       ├── value_objects.go         # Value Object（TicketID, QueueDate, TicketNumber, PatientID, Status）
@@ -48,6 +54,8 @@
 │   │       ├── usecase.go               # ユースケース（Register, Cancel, CallNext 等）
 │   │       └── dto.go                   # 入出力DTO
 │   ├── infrastructure/                  # インフラ層（技術的詳細の実装）
+│   │   ├── auth/
+│   │   │   └── firebase_verifier.go     # Firebase Auth SDK による TokenVerifier 実装
 │   │   ├── postgres/
 │   │   │   ├── db.go                    # pgxpool 接続管理
 │   │   │   ├── tx_manager.go            # TransactionManager 実装
@@ -57,6 +65,7 @@
 │   └── presentation/                    # プレゼンテーション層（HTTP / Gin）
 │       └── http/
 │           ├── router.go                # ルーティング定義
+│           ├── auth_middleware.go       # RequireAdmin 認証・認可ミドルウェア
 │           ├── ticket_handler.go        # 患者・管理ハンドラー
 │           └── response.go              # JSONレスポンス・エラーマッピング
 ├── compose.yaml                         # PostgreSQL開発環境
@@ -193,6 +202,12 @@
 ---
 
 ### 管理（受付スタッフ）向けAPI
+
+すべての `/api/admin/*` エンドポイントには、Firebase Authentication の ID トークンおよび Custom Claim（`role: "admin"`）が必須。
+
+- Header: `Authorization: Bearer <FIREBASE_ID_TOKEN>`
+- 未指定・無効・期限切れトークン: `401 Unauthorized`（`code: "UNAUTHORIZED"`）
+- `role: "admin"` を持たないユーザー: `403 Forbidden`（`code: "FORBIDDEN"`）
 
 #### `GET /api/admin/tickets`
 受付一覧を取得する。整理番号の昇順で返却。
