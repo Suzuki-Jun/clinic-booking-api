@@ -13,6 +13,7 @@ import (
 
 	"clinic-booking-api/internal/application"
 	appticket "clinic-booking-api/internal/application/ticket"
+	domainauth "clinic-booking-api/internal/domain/auth"
 	domainticket "clinic-booking-api/internal/domain/ticket"
 	"clinic-booking-api/internal/infrastructure/clock"
 	"clinic-booking-api/internal/infrastructure/postgres"
@@ -168,7 +169,25 @@ func (r *memoryRepo) GetQueueStatus(_ context.Context, date domainticket.QueueDa
 	}, nil
 }
 
+type stubAuthVerifier struct{}
+
+func (stubAuthVerifier) Verify(_ context.Context, rawToken string) (domainauth.Identity, error) {
+	switch rawToken {
+	case "admin-token":
+		return domainauth.NewIdentity("admin-uid-001", "admin@clinic.example.com", domainauth.RoleAdmin)
+	case "non-admin-token":
+		return domainauth.NewIdentity("user-uid-001", "user@clinic.example.com", domainauth.RoleNone)
+	default:
+		return domainauth.Identity{}, domainauth.ErrInvalidToken
+	}
+}
+
 func doJSONRequest(t *testing.T, router *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doAuthJSONRequest(t, router, method, path, body, "")
+}
+
+func doAuthJSONRequest(t *testing.T, router *gin.Engine, method, path, body, bearerToken string) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf *bytes.Buffer
 	if body != "" {
@@ -180,6 +199,9 @@ func doJSONRequest(t *testing.T, router *gin.Engine, method, path, body string) 
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
@@ -190,7 +212,15 @@ func runFullClinicScenario(t *testing.T, repo domainticket.Repository, tx applic
 
 	clk := &fixedClock{now: time.Date(2026, 12, 10, 9, 0, 0, 0, clock.JSTLocation)}
 	uc := appticket.NewUseCase(repo, tx, clk, domainticket.DefaultPatientIDValidator())
-	router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(uc))
+	router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(uc), stubAuthVerifier{})
+
+	// 0. 管理APIは未認証(401)・非管理者(403)を拒否する
+	if rec := doJSONRequest(t, router, http.MethodGet, "/api/admin/tickets", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("未認証の GET /api/admin/tickets: got %d, want 401", rec.Code)
+	}
+	if rec := doAuthJSONRequest(t, router, http.MethodGet, "/api/admin/tickets", "", "non-admin-token"); rec.Code != http.StatusForbidden {
+		t.Fatalf("非管理者の GET /api/admin/tickets: got %d, want 403", rec.Code)
+	}
 
 	// 1. ヘルスチェック
 	if rec := doJSONRequest(t, router, http.MethodGet, "/health", ""); rec.Code != http.StatusOK {
@@ -261,7 +291,7 @@ func runFullClinicScenario(t *testing.T, repo domainticket.Repository, tx applic
 	}
 
 	// 5. 受付が1人目を呼び出し → 呼出中のキャンセルは409 → 診察完了
-	recNext1 := doJSONRequest(t, router, http.MethodPost, "/api/admin/tickets/next", "")
+	recNext1 := doAuthJSONRequest(t, router, http.MethodPost, "/api/admin/tickets/next", "", "admin-token")
 	var called1 ticketRes
 	_ = json.Unmarshal(recNext1.Body.Bytes(), &called1)
 	if recNext1.Code != http.StatusOK || called1.TicketNumber != 1 || called1.Status != "called" {
@@ -270,28 +300,28 @@ func runFullClinicScenario(t *testing.T, repo domainticket.Repository, tx applic
 	if rec := doJSONRequest(t, router, http.MethodPost, "/api/tickets/"+tk1.ID+"/cancel", ""); rec.Code != http.StatusConflict {
 		t.Fatalf("呼出中キャンセル: got %d, want 409", rec.Code)
 	}
-	if rec := doJSONRequest(t, router, http.MethodPatch, "/api/admin/tickets/"+tk1.ID+"/status", `{"status":"done"}`); rec.Code != http.StatusOK {
+	if rec := doAuthJSONRequest(t, router, http.MethodPatch, "/api/admin/tickets/"+tk1.ID+"/status", `{"status":"done"}`, "admin-token"); rec.Code != http.StatusOK {
 		t.Fatalf("1人目診察完了: got %d, want 200", rec.Code)
 	}
 
 	// 6. 次の呼び出しはキャンセル済の2番を飛ばして3番を呼ぶ → 不在（no_show）にする
-	recNext2 := doJSONRequest(t, router, http.MethodPost, "/api/admin/tickets/next", "")
+	recNext2 := doAuthJSONRequest(t, router, http.MethodPost, "/api/admin/tickets/next", "", "admin-token")
 	var called3 ticketRes
 	_ = json.Unmarshal(recNext2.Body.Bytes(), &called3)
 	if recNext2.Code != http.StatusOK || called3.TicketNumber != 3 {
 		t.Fatalf("3人目呼出が想定外: status=%d %+v", recNext2.Code, called3)
 	}
-	if rec := doJSONRequest(t, router, http.MethodPatch, "/api/admin/tickets/"+tk3.ID+"/status", `{"status":"no_show"}`); rec.Code != http.StatusOK {
+	if rec := doAuthJSONRequest(t, router, http.MethodPatch, "/api/admin/tickets/"+tk3.ID+"/status", `{"status":"no_show"}`, "admin-token"); rec.Code != http.StatusOK {
 		t.Fatalf("3人目不在更新: got %d, want 200", rec.Code)
 	}
 
 	// 7. 待機者がいなければ404
-	if rec := doJSONRequest(t, router, http.MethodPost, "/api/admin/tickets/next", ""); rec.Code != http.StatusNotFound {
+	if rec := doAuthJSONRequest(t, router, http.MethodPost, "/api/admin/tickets/next", "", "admin-token"); rec.Code != http.StatusNotFound {
 		t.Fatalf("待機者なし呼出: got %d, want 404", rec.Code)
 	}
 
 	// 8. 管理者一覧取得（全件・status絞り込み）
-	recList := doJSONRequest(t, router, http.MethodGet, "/api/admin/tickets", "")
+	recList := doAuthJSONRequest(t, router, http.MethodGet, "/api/admin/tickets", "", "admin-token")
 	var listRes struct {
 		QueueDate string      `json:"queue_date"`
 		Tickets   []ticketRes `json:"tickets"`
@@ -301,7 +331,7 @@ func runFullClinicScenario(t *testing.T, repo domainticket.Repository, tx applic
 		t.Fatalf("管理者一覧が想定外: status=%d count=%d", recList.Code, len(listRes.Tickets))
 	}
 
-	recDoneList := doJSONRequest(t, router, http.MethodGet, "/api/admin/tickets?status=done", "")
+	recDoneList := doAuthJSONRequest(t, router, http.MethodGet, "/api/admin/tickets?status=done", "", "admin-token")
 	var doneListRes struct {
 		Tickets []ticketRes `json:"tickets"`
 	}

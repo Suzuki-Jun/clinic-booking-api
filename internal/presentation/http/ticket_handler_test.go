@@ -59,7 +59,7 @@ func (s *stubTicketUseCase) UpdateStatus(ctx context.Context, input appticket.Up
 }
 
 func TestRouter_Health(t *testing.T) {
-	router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(&stubTicketUseCase{}))
+	router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(&stubTicketUseCase{}), newAdminStubVerifier())
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -101,7 +101,7 @@ func TestTicketHandler_RegisterTicket(t *testing.T) {
 				}, nil
 			},
 		}
-		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub))
+		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub), newAdminStubVerifier())
 
 		req := httptest.NewRequest(http.MethodPost, "/api/tickets", bytes.NewBufferString(`{"patient_id":"0000123456"}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -121,7 +121,7 @@ func TestTicketHandler_RegisterTicket(t *testing.T) {
 	})
 
 	t.Run("不正なJSONボディは400を返す", func(t *testing.T) {
-		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(&stubTicketUseCase{}))
+		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(&stubTicketUseCase{}), newAdminStubVerifier())
 
 		req := httptest.NewRequest(http.MethodPost, "/api/tickets", bytes.NewBufferString(`{invalid`))
 		req.Header.Set("Content-Type", "application/json")
@@ -139,7 +139,7 @@ func TestTicketHandler_RegisterTicket(t *testing.T) {
 				return appticket.TicketDetailOutput{}, domainticket.ErrDuplicateActiveTicket
 			},
 		}
-		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub))
+		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub), newAdminStubVerifier())
 
 		req := httptest.NewRequest(http.MethodPost, "/api/tickets", bytes.NewBufferString(`{"patient_id":"0001"}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -179,7 +179,7 @@ func TestTicketHandler_EndpointsAndErrors(t *testing.T) {
 				}, nil
 			},
 		}
-		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub))
+		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub), newAdminStubVerifier())
 
 		req := httptest.NewRequest(http.MethodGet, "/api/queue/status", nil)
 		rec := httptest.NewRecorder()
@@ -205,9 +205,10 @@ func TestTicketHandler_EndpointsAndErrors(t *testing.T) {
 				return appticket.TicketOutput{}, domainticket.ErrNoWaitingTickets
 			},
 		}
-		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub))
+		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub), newAdminStubVerifier())
 
 		req := httptest.NewRequest(http.MethodPost, "/api/admin/tickets/next", nil)
+		req.Header.Set("Authorization", "Bearer admin-token")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -237,9 +238,10 @@ func TestTicketHandler_EndpointsAndErrors(t *testing.T) {
 				}, nil
 			},
 		}
-		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub))
+		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub), newAdminStubVerifier())
 
 		req := httptest.NewRequest(http.MethodGet, "/api/admin/tickets?date=2026-12-10&status=waiting", nil)
+		req.Header.Set("Authorization", "Bearer admin-token")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -260,10 +262,11 @@ func TestTicketHandler_EndpointsAndErrors(t *testing.T) {
 				return appticket.TicketOutput{}, errors.New("secret db connection error")
 			},
 		}
-		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub))
+		router := presentationhttp.NewRouter(presentationhttp.NewTicketHandler(stub), newAdminStubVerifier())
 
 		req := httptest.NewRequest(http.MethodPatch, "/api/admin/tickets/550e8400-e29b-41d4-a716-446655440000/status", bytes.NewBufferString(`{"status":"done"}`))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer admin-token")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusConflict {

@@ -3,11 +3,13 @@ package http
 import (
 	"net/http"
 
+	domainauth "clinic-booking-api/internal/domain/auth"
 	"github.com/gin-gonic/gin"
 )
 
 // NewRouter は Gin のルーターと全エンドポイントを構成して返す。
-func NewRouter(ticketHandler *TicketHandler) *gin.Engine {
+// 管理向けエンドポイント（/api/admin/*）には RequireAdmin ミドルウェアを適用する。
+func NewRouter(ticketHandler *TicketHandler, tokenVerifier domainauth.TokenVerifier) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
 
@@ -17,14 +19,14 @@ func NewRouter(ticketHandler *TicketHandler) *gin.Engine {
 
 	api := r.Group("/api")
 	{
-		// 患者向けエンドポイント
+		// 患者向けエンドポイント（認証不要）
 		api.GET("/queue/status", ticketHandler.GetQueueStatus)
 		api.POST("/tickets", ticketHandler.RegisterTicket)
 		api.GET("/tickets/:id", ticketHandler.GetTicket)
 		api.POST("/tickets/:id/cancel", ticketHandler.CancelTicket)
 
-		// 管理（受付スタッフ）向けエンドポイント
-		admin := api.Group("/admin")
+		// 管理（受付スタッフ）向けエンドポイント（Firebase ID トークン + role=admin 必須）
+		admin := api.Group("/admin", RequireAdmin(tokenVerifier))
 		{
 			admin.GET("/tickets", ticketHandler.ListAdminTickets)
 			admin.POST("/tickets/next", ticketHandler.CallNextTicket)
