@@ -44,7 +44,8 @@ go run ./cmd/api
 go test -v ./...
 
 # PostgreSQL を使った統合テスト & E2Eテストも実行する場合
-TEST_DATABASE_URL="postgres://clinic:clinic_password@localhost:5432/clinic_booking?sslmode=disable" go test -v ./...
+# （複数パッケージが同じテストDBを共有するため -p 1 で順次実行）
+TEST_DATABASE_URL="postgres://clinic:clinic_password@localhost:5432/clinic_booking?sslmode=disable" go test -v -p 1 ./...
 ```
 
 ## APIエンドポイント一覧と動作確認例

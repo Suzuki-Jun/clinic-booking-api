@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Vet, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: clinic_booking
+          POSTGRES_USER: clinic
+          POSTGRES_PASSWORD: clinic_password
+          TZ: Asia/Tokyo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clinic -d clinic_booking"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting (gofmt)
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt で整形されていないファイルがあります:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Apply database migrations
+        env:
+          PGPASSWORD: clinic_password
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+          for f in migrations/*.sql; do
+            psql -h localhost -U clinic -d clinic_booking -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests (unit, PostgreSQL integration, E2E)
+        env:
+          TEST_DATABASE_URL: postgres://clinic:clinic_password@localhost:5432/clinic_booking?sslmode=disable
+        run: go test -v -race -count=1 -p 1 ./...
+
+      - name: Build API binary
+        run: go build -o /dev/null ./cmd/api
