@@ -21,7 +21,7 @@
 
 ## 2. 技術スタック・アーキテクチャ（DDD 4層構成）
 
-- **言語**: Go 1.26+
+- **言語**: Go 1.27+
 - **Webフレームワーク**: Gin (`github.com/gin-gonic/gin`)
 - **DB**: PostgreSQL 18（Docker Compose）
 - **DBドライバ**: `pgx/v5` (`pgxpool`)
