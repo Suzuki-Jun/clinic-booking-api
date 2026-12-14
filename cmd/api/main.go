@@ -12,6 +12,7 @@ import (
 	appticket "clinic-booking-api/internal/application/ticket"
 	"clinic-booking-api/internal/config"
 	domainticket "clinic-booking-api/internal/domain/ticket"
+	infraauth "clinic-booking-api/internal/infrastructure/auth"
 	"clinic-booking-api/internal/infrastructure/clock"
 	"clinic-booking-api/internal/infrastructure/postgres"
 	presentationhttp "clinic-booking-api/internal/presentation/http"
@@ -34,6 +35,13 @@ func main() {
 	}
 	defer pool.Close()
 
+	authCtx, cancelAuth := context.WithTimeout(ctx, 10*time.Second)
+	tokenVerifier, err := infraauth.NewFirebaseVerifier(authCtx, cfg.FirebaseProjectID)
+	cancelAuth()
+	if err != nil {
+		log.Fatalf("Firebase Auth の初期化に失敗しました: %v", err)
+	}
+
 	// DI: infrastructure -> application -> presentation
 	ticketRepo := postgres.NewTicketRepository(pool)
 	txManager := postgres.NewTxManager(pool)
@@ -42,7 +50,7 @@ func main() {
 
 	ticketUseCase := appticket.NewUseCase(ticketRepo, txManager, jstClock, patientIDValidator)
 	ticketHandler := presentationhttp.NewTicketHandler(ticketUseCase)
-	router := presentationhttp.NewRouter(ticketHandler)
+	router := presentationhttp.NewRouter(ticketHandler, tokenVerifier)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr(),

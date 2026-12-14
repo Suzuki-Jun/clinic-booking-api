@@ -13,10 +13,10 @@ Go（Gin + pgx/v5）と PostgreSQL を用い、**DDD 4層アーキテクチャ**
 cmd/api/main.go               # エントリポイント・DI接続・グレースフルシャットダウン
 internal/
 ├── config/                   # 環境変数読み込み
-├── domain/                   # ドメイン層（Ticket集約・値オブジェクト・PatientIDValidator・Repository定義）
+├── domain/                   # ドメイン層（Ticket集約・値オブジェクト・PatientIDValidator・認証ドメイン定義）
 ├── application/              # アプリケーション層（ユースケース・TransactionManager抽象化・DTO）
-├── infrastructure/           # インフラ層（PostgreSQLリポジトリ・TxManager・JSTClock）
-└── presentation/http/        # プレゼンテーション層（Ginルーター・ハンドラー・エラーマッピング）
+├── infrastructure/           # インフラ層（PostgreSQLリポジトリ・Firebase Auth検証・TxManager・JSTClock）
+└── presentation/http/        # プレゼンテーション層（Ginルーター・認証ミドルウェア・ハンドラー）
 migrations/001_init.sql       # PostgreSQL 初期スキーマ（daily_counters, tickets）
 test/e2e/api_test.go          # API全体のE2Eシナリオテスト
 ```
@@ -33,9 +33,16 @@ docker compose up -d --wait
 
 ### 2. APIサーバの起動
 
-デフォルトでは `localhost:5432` の開発用 PostgreSQL に接続し、ポート `8080` で待ち受けます（設定例は `.env.example` を参照）。
+デフォルトでは `localhost:5432` の開発用 PostgreSQL に接続し、ポート `8080` で待ち受けます。
+管理APIの認証に Firebase Authentication を使うため、`FIREBASE_PROJECT_ID` の指定が必須です（設定例は `.env.example` を参照）。
 
 ```bash
+# 本番/検証の Firebase プロジェクトを使う場合（ADC / GOOGLE_APPLICATION_CREDENTIALS で認証）
+FIREBASE_PROJECT_ID="your-firebase-project-id" go run ./cmd/api
+
+# ローカルの Firebase Auth Emulator を使う場合（GCP 認証情報不要）
+FIREBASE_PROJECT_ID="demo-clinic-booking" \
+FIREBASE_AUTH_EMULATOR_HOST="localhost:9099" \
 go run ./cmd/api
 ```
 
@@ -76,16 +83,16 @@ lefthook run test
 
 ## APIエンドポイント一覧と動作確認例
 
-| メソッド | パス | 説明 |
-| --- | --- | --- |
-| `GET` | `/health` | ヘルスチェック |
-| `GET` | `/api/queue/status` | 当日の待ち人数・呼び出し中番号を確認 |
-| `POST` | `/api/tickets` | 順番待ち受付（整理番号発行） |
-| `GET` | `/api/tickets/:id` | 自分のチケット状態・待ち人数を確認 |
-| `POST` | `/api/tickets/:id/cancel` | 待機中のチケットをキャンセル |
-| `GET` | `/api/admin/tickets` | 受付一覧を取得（`?date=YYYY-MM-DD&status=...`） |
-| `POST` | `/api/admin/tickets/next` | 次の待機中患者を呼び出す |
-| `PATCH` | `/api/admin/tickets/:id/status` | ステータス更新（`done` / `no_show` 等） |
+| メソッド | パス | 認証 | 説明 |
+| --- | --- | --- | --- |
+| `GET` | `/health` | 不要 | ヘルスチェック |
+| `GET` | `/api/queue/status` | 不要 | 当日の待ち人数・呼び出し中番号を確認 |
+| `POST` | `/api/tickets` | 不要 | 順番待ち受付（整理番号発行） |
+| `GET` | `/api/tickets/:id` | 不要 | 自分のチケット状態・待ち人数を確認 |
+| `POST` | `/api/tickets/:id/cancel` | 不要 | 待機中のチケットをキャンセル |
+| `GET` | `/api/admin/tickets` | 必須 (`role: admin`) | 受付一覧を取得（`?date=YYYY-MM-DD&status=...`） |
+| `POST` | `/api/admin/tickets/next` | 必須 (`role: admin`) | 次の待機中患者を呼び出す |
+| `PATCH` | `/api/admin/tickets/:id/status` | 必須 (`role: admin`) | ステータス更新（`done` / `no_show` 等） |
 
 ### `curl` での動作確認フロー
 
@@ -101,14 +108,17 @@ curl -s -X POST http://localhost:8080/api/tickets \
 # 3. 現在の待ち状況確認
 curl -s http://localhost:8080/api/queue/status
 
-# 4. 受付スタッフが次の患者を呼び出す
-curl -s -X POST http://localhost:8080/api/admin/tickets/next
+# 4. 受付スタッフが次の患者を呼び出す（Custom Claim に role: "admin" を持つ Firebase ID トークンが必要）
+curl -s -X POST http://localhost:8080/api/admin/tickets/next \
+  -H "Authorization: Bearer <FIREBASE_ID_TOKEN>"
 
 # 5. 受付スタッフが診察完了に更新（<TICKET_ID> を登録時の id に置換）
 curl -s -X PATCH http://localhost:8080/api/admin/tickets/<TICKET_ID>/status \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <FIREBASE_ID_TOKEN>" \
   -d '{"status":"done"}'
 
 # 6. 当日の受付一覧確認
-curl -s http://localhost:8080/api/admin/tickets
+curl -s http://localhost:8080/api/admin/tickets \
+  -H "Authorization: Bearer <FIREBASE_ID_TOKEN>"
 ```
