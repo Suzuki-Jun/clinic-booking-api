@@ -2,10 +2,12 @@ package ticket
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"clinic-booking-api/internal/application"
 	"clinic-booking-api/internal/domain"
+	domainsession "clinic-booking-api/internal/domain/session"
 	domainticket "clinic-booking-api/internal/domain/ticket"
 )
 
@@ -13,6 +15,7 @@ import (
 // ビジネスルール自体は domain 層に委譲し、トランザクション境界と協調処理を担う。
 type UseCase struct {
 	repo               domainticket.Repository
+	sessionRepo        domainsession.Repository
 	txManager          application.TransactionManager
 	clock              domain.Clock
 	patientIDValidator domainticket.PatientIDValidator
@@ -21,6 +24,7 @@ type UseCase struct {
 // NewUseCase は Ticket ユースケースを生成する。
 func NewUseCase(
 	repo domainticket.Repository,
+	sessionRepo domainsession.Repository,
 	txManager application.TransactionManager,
 	clock domain.Clock,
 	patientIDValidator domainticket.PatientIDValidator,
@@ -30,17 +34,71 @@ func NewUseCase(
 	}
 	return &UseCase{
 		repo:               repo,
+		sessionRepo:        sessionRepo,
 		txManager:          txManager,
 		clock:              clock,
 		patientIDValidator: patientIDValidator,
 	}
 }
 
-// GetQueueStatus は当日の待ち人数と呼び出し中の整理番号を取得する。
-func (u *UseCase) GetQueueStatus(ctx context.Context) (QueueStatusOutput, error) {
+// GetQueueStatus は当日の待ち人数と呼び出し中の整理番号、受付状態を取得する。
+// rawSession が空の場合は現在 open 中の診療区分（なければ直近更新された区分）を対象とする。
+func (u *UseCase) GetQueueStatus(ctx context.Context, rawSession string) (QueueStatusOutput, error) {
 	today := domainticket.NewQueueDate(u.clock.Now())
 
-	status, err := u.repo.GetQueueStatus(ctx, today)
+	var (
+		targetSession   *domainsession.SessionType
+		receptionStatus = domainsession.StatusClosed
+	)
+
+	if strings.TrimSpace(rawSession) != "" {
+		parsed, err := domainsession.ParseSessionType(rawSession)
+		if err != nil {
+			return QueueStatusOutput{}, err
+		}
+		targetSession = &parsed
+
+		s, err := u.sessionRepo.FindByDateAndType(ctx, today, parsed)
+		if err != nil && !errors.Is(err, domainsession.ErrSessionNotFound) {
+			return QueueStatusOutput{}, err
+		}
+		if s != nil {
+			receptionStatus = s.Status()
+		}
+	} else {
+		openSession, err := u.sessionRepo.FindOpenByDate(ctx, today)
+		if err != nil && !errors.Is(err, domainsession.ErrNoOpenSession) {
+			return QueueStatusOutput{}, err
+		}
+		if openSession != nil {
+			st := openSession.SessionType()
+			targetSession = &st
+			receptionStatus = openSession.Status()
+		} else {
+			latestSession, err := u.sessionRepo.FindLatestByDate(ctx, today)
+			if err != nil && !errors.Is(err, domainsession.ErrSessionNotFound) {
+				return QueueStatusOutput{}, err
+			}
+			if latestSession != nil {
+				st := latestSession.SessionType()
+				targetSession = &st
+				receptionStatus = latestSession.Status()
+			}
+		}
+	}
+
+	if targetSession == nil {
+		return QueueStatusOutput{
+			QueueDate:       today.String(),
+			Session:         nil,
+			ReceptionStatus: domainsession.StatusClosed.String(),
+			WaitingCount:    0,
+			CurrentNumber:   nil,
+			CallingNumbers:  []int{},
+		}, nil
+	}
+
+	status, err := u.repo.GetQueueStatus(ctx, today, *targetSession)
 	if err != nil {
 		return QueueStatusOutput{}, err
 	}
@@ -56,11 +114,14 @@ func (u *UseCase) GetQueueStatus(ctx context.Context) (QueueStatusOutput, error)
 		callingNumbers = append(callingNumbers, n.Int())
 	}
 
+	sessionStr := targetSession.String()
 	return QueueStatusOutput{
-		QueueDate:      status.QueueDate.String(),
-		WaitingCount:   status.WaitingCount,
-		CurrentNumber:  currentNumber,
-		CallingNumbers: callingNumbers,
+		QueueDate:       status.QueueDate.String(),
+		Session:         &sessionStr,
+		ReceptionStatus: receptionStatus.String(),
+		WaitingCount:    status.WaitingCount,
+		CurrentNumber:   currentNumber,
+		CallingNumbers:  callingNumbers,
 	}, nil
 }
 
@@ -71,6 +132,15 @@ func (u *UseCase) Register(ctx context.Context, input RegisterInput) (TicketDeta
 		return TicketDetailOutput{}, err
 	}
 
+	var requestedSession *domainsession.SessionType
+	if strings.TrimSpace(input.Session) != "" {
+		parsed, err := domainsession.ParseSessionType(input.Session)
+		if err != nil {
+			return TicketDetailOutput{}, err
+		}
+		requestedSession = &parsed
+	}
+
 	var created *domainticket.Ticket
 	var aheadCount int
 
@@ -78,7 +148,31 @@ func (u *UseCase) Register(ctx context.Context, input RegisterInput) (TicketDeta
 		now := u.clock.Now()
 		today := domainticket.NewQueueDate(now)
 
-		exists, err := u.repo.ExistsActiveByPatientID(txCtx, today, patientID)
+		var targetSession domainsession.SessionType
+		if requestedSession != nil {
+			s, err := u.sessionRepo.FindByDateAndTypeForShare(txCtx, today, *requestedSession)
+			if errors.Is(err, domainsession.ErrSessionNotFound) {
+				return domainsession.ErrReceptionClosed
+			}
+			if err != nil {
+				return err
+			}
+			if !s.IsOpen() {
+				return domainsession.ErrReceptionClosed
+			}
+			targetSession = s.SessionType()
+		} else {
+			s, err := u.sessionRepo.FindOpenByDateForShare(txCtx, today)
+			if errors.Is(err, domainsession.ErrNoOpenSession) {
+				return domainsession.ErrReceptionClosed
+			}
+			if err != nil {
+				return err
+			}
+			targetSession = s.SessionType()
+		}
+
+		exists, err := u.repo.ExistsActiveByPatientID(txCtx, today, targetSession, patientID)
 		if err != nil {
 			return err
 		}
@@ -86,7 +180,7 @@ func (u *UseCase) Register(ctx context.Context, input RegisterInput) (TicketDeta
 			return domainticket.ErrDuplicateActiveTicket
 		}
 
-		number, err := u.repo.NextTicketNumber(txCtx, today)
+		number, err := u.repo.NextTicketNumber(txCtx, today, targetSession)
 		if err != nil {
 			return err
 		}
@@ -94,6 +188,7 @@ func (u *UseCase) Register(ctx context.Context, input RegisterInput) (TicketDeta
 		tk, err := domainticket.NewTicket(
 			domainticket.NewTicketID(),
 			today,
+			targetSession,
 			number,
 			patientID,
 			now,
@@ -106,7 +201,7 @@ func (u *UseCase) Register(ctx context.Context, input RegisterInput) (TicketDeta
 			return err
 		}
 
-		ahead, err := u.repo.CountAhead(txCtx, today, number)
+		ahead, err := u.repo.CountAhead(txCtx, today, targetSession, number)
 		if err != nil {
 			return err
 		}
@@ -139,7 +234,7 @@ func (u *UseCase) GetByID(ctx context.Context, rawID string) (TicketDetailOutput
 
 	aheadCount := 0
 	if tk.Status() == domainticket.StatusWaiting {
-		aheadCount, err = u.repo.CountAhead(ctx, tk.QueueDate(), tk.Number())
+		aheadCount, err = u.repo.CountAhead(ctx, tk.QueueDate(), tk.Session(), tk.Number())
 		if err != nil {
 			return TicketDetailOutput{}, err
 		}
@@ -196,6 +291,18 @@ func (u *UseCase) ListAdmin(ctx context.Context, input ListAdminInput) (AdminTic
 		date = parsed
 	}
 
+	var sessionFilter *domainsession.SessionType
+	var sessionOut *string
+	if strings.TrimSpace(input.Session) != "" {
+		parsed, err := domainsession.ParseSessionType(input.Session)
+		if err != nil {
+			return AdminTicketListOutput{}, err
+		}
+		sessionFilter = &parsed
+		s := parsed.String()
+		sessionOut = &s
+	}
+
 	var statusFilter *domainticket.Status
 	if strings.TrimSpace(input.Status) != "" {
 		parsed, err := domainticket.ParseStatus(input.Status)
@@ -207,6 +314,7 @@ func (u *UseCase) ListAdmin(ctx context.Context, input ListAdminInput) (AdminTic
 
 	tickets, err := u.repo.List(ctx, domainticket.ListFilter{
 		QueueDate: date,
+		Session:   sessionFilter,
 		Status:    statusFilter,
 	})
 	if err != nil {
@@ -220,19 +328,52 @@ func (u *UseCase) ListAdmin(ctx context.Context, input ListAdminInput) (AdminTic
 
 	return AdminTicketListOutput{
 		QueueDate: date.String(),
+		Session:   sessionOut,
 		Tickets:   items,
 	}, nil
 }
 
-// CallNext は当日で最も番号の若い待機中患者を呼び出す。
-func (u *UseCase) CallNext(ctx context.Context) (TicketOutput, error) {
+// CallNext は当日の対象診療区分で最も番号の若い待機中患者を呼び出す。
+// 受付終了後であっても既存チケットの呼び出しは継続可能とする。
+func (u *UseCase) CallNext(ctx context.Context, input CallNextInput) (TicketOutput, error) {
+	var requestedSession *domainsession.SessionType
+	if strings.TrimSpace(input.Session) != "" {
+		parsed, err := domainsession.ParseSessionType(input.Session)
+		if err != nil {
+			return TicketOutput{}, err
+		}
+		requestedSession = &parsed
+	}
+
 	var called *domainticket.Ticket
 
 	err := u.txManager.WithinTx(ctx, func(txCtx context.Context) error {
 		now := u.clock.Now()
 		today := domainticket.NewQueueDate(now)
 
-		tk, err := u.repo.FindNextWaitingForUpdate(txCtx, today)
+		var targetSession domainsession.SessionType
+		if requestedSession != nil {
+			targetSession = *requestedSession
+		} else {
+			openSession, err := u.sessionRepo.FindOpenByDate(txCtx, today)
+			if err != nil && !errors.Is(err, domainsession.ErrNoOpenSession) {
+				return err
+			}
+			if openSession != nil {
+				targetSession = openSession.SessionType()
+			} else {
+				latestSession, err := u.sessionRepo.FindLatestByDate(txCtx, today)
+				if errors.Is(err, domainsession.ErrSessionNotFound) {
+					return domainticket.ErrNoWaitingTickets
+				}
+				if err != nil {
+					return err
+				}
+				targetSession = latestSession.SessionType()
+			}
+		}
+
+		tk, err := u.repo.FindNextWaitingForUpdate(txCtx, today, targetSession)
 		if err != nil {
 			return err
 		}

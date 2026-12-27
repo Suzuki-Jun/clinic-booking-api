@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	appsession "clinic-booking-api/internal/application/session"
 	appticket "clinic-booking-api/internal/application/ticket"
 	"clinic-booking-api/internal/config"
 	domainticket "clinic-booking-api/internal/domain/ticket"
@@ -44,13 +45,16 @@ func main() {
 
 	// DI: infrastructure -> application -> presentation
 	ticketRepo := postgres.NewTicketRepository(pool)
+	sessionRepo := postgres.NewSessionRepository(pool)
 	txManager := postgres.NewTxManager(pool)
 	jstClock := clock.NewJSTClock()
 	patientIDValidator := domainticket.DefaultPatientIDValidator()
 
-	ticketUseCase := appticket.NewUseCase(ticketRepo, txManager, jstClock, patientIDValidator)
+	ticketUseCase := appticket.NewUseCase(ticketRepo, sessionRepo, txManager, jstClock, patientIDValidator)
+	sessionUseCase := appsession.NewUseCase(sessionRepo, txManager, jstClock)
 	ticketHandler := presentationhttp.NewTicketHandler(ticketUseCase)
-	router := presentationhttp.NewRouter(ticketHandler, tokenVerifier)
+	sessionHandler := presentationhttp.NewSessionHandler(sessionUseCase)
+	router := presentationhttp.NewRouter(ticketHandler, sessionHandler, tokenVerifier)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr(),

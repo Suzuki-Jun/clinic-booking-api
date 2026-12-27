@@ -8,12 +8,13 @@
 - 患者向け：待ち状況の確認、順番待ち受付（整理番号発行）、自分の番号・待ち人数確認、キャンセル
 - 管理（受付スタッフ）向け：当日の受付一覧確認、次の患者の呼び出し、診察完了・不在などのステータス更新
 - 管理者認証・認可：Firebase Authentication の ID トークン検証および Custom Claim（`role: "admin"`）による `/api/admin/*` の保護
-- 1日単位（`Asia/Tokyo` の日付ごと）で整理番号を `1` から連番採番
+- 午前診・午後診の区分（`morning` / `afternoon`）と受付開始・終了の開閉制御（同時オープン不可）
+- 診療区分単位（`Asia/Tokyo` の日付 × `morning` / `afternoon` ごと）で整理番号を `1` から連番採番
+- 受付終了時は新規受付のみ拒否し、受付済み患者の呼び出し・キャンセル・ステータス更新は継続可能
 - PostgreSQL を用いたデータ永続化（同時アクセスでも番号が重複しない採番・呼び出し）
 
 ### 将来拡張
 - 患者向け認証（必要に応じて）
-- 午前診・午後診の区分、受付開始／終了の開閉機能
 - 医師ごと・診療科ごとのキュー分離
 - 呼び出し通知（メール・LINE・SMS等）
 
@@ -84,13 +85,28 @@
 
 ## 3. データモデル（PostgreSQL）
 
-### `daily_counters`（日別採番テーブル）
+### `reception_sessions`（診療区分・受付開閉テーブル）
+同日に `open` 状態の診療区分は部分ユニークインデックスで最大1つに制限する。
+
+| カラム名 | 型 | 制約 | 説明 |
+| --- | --- | --- | --- |
+| `queue_date` | `DATE` | `PRIMARY KEY (queue_date, session_type)` | 受付日（`Asia/Tokyo`） |
+| `session_type` | `VARCHAR(20)` | `NOT NULL` (`morning` / `afternoon`) | 診療区分 |
+| `status` | `VARCHAR(20)` | `NOT NULL` (`open` / `closed`) | 受付状態 |
+| `opened_at` | `TIMESTAMPTZ` | NULL許容 | 受付開始日時 |
+| `closed_at` | `TIMESTAMPTZ` | NULL許容 | 受付終了日時 |
+| `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新日時 |
+
+- 部分ユニークインデックス（同時オープン防止）: `UNIQUE INDEX uq_reception_sessions_one_open_per_day ON reception_sessions (queue_date) WHERE status = 'open'`
+
+### `daily_counters`（日別・診療区分別採番テーブル）
 同時リクエストでも整理番号が重複しないように、`INSERT ... ON CONFLICT DO UPDATE ... RETURNING` で原子的に採番する。
 
 | カラム名 | 型 | 制約 | 説明 |
 | --- | --- | --- | --- |
-| `queue_date` | `DATE` | `PRIMARY KEY` | 受付日（`Asia/Tokyo`） |
-| `last_number` | `INTEGER` | `NOT NULL` | その日の最新採番値 |
+| `queue_date` | `DATE` | `PRIMARY KEY (queue_date, session_type)` | 受付日（`Asia/Tokyo`） |
+| `session_type` | `VARCHAR(20)` | `NOT NULL` (`morning` / `afternoon`) | 診療区分 |
+| `last_number` | `INTEGER` | `NOT NULL` | その診療区分の最新採番値 |
 
 ### `tickets`（受付チケットテーブル）
 
@@ -98,15 +114,16 @@
 | --- | --- | --- | --- |
 | `id` | `UUID` | `PRIMARY KEY` | チケットID |
 | `queue_date` | `DATE` | `NOT NULL` | 受付日（`YYYY-MM-DD`） |
-| `ticket_number` | `INTEGER` | `NOT NULL` | 当日の整理番号（1始まり） |
+| `session_type` | `VARCHAR(20)` | `NOT NULL` (`morning` / `afternoon`) | 診療区分 |
+| `ticket_number` | `INTEGER` | `NOT NULL` | 診療区分ごとの整理番号（1始まり） |
 | `patient_id` | `VARCHAR(64)` | `NOT NULL` | 診察券番号（形式は `PatientIDValidator` で検証、標準は半角数字 1〜20桁） |
 | `status` | `VARCHAR(20)` | `NOT NULL` | 状態（後述） |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 作成日時 |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新日時 |
 
-- ユニーク制約: `UNIQUE (queue_date, ticket_number)`
-- 部分ユニークインデックス（二重受付防止）: `UNIQUE INDEX uq_tickets_active_patient_per_day ON tickets (queue_date, patient_id) WHERE status IN ('waiting', 'called')`
-- インデックス: `INDEX idx_tickets_queue_date_status_number (queue_date, status, ticket_number)`
+- ユニーク制約: `UNIQUE (queue_date, session_type, ticket_number)`
+- 部分ユニークインデックス（二重受付防止）: `UNIQUE INDEX uq_tickets_active_patient_per_session ON tickets (queue_date, session_type, patient_id) WHERE status IN ('waiting', 'called')`
+- インデックス: `INDEX idx_tickets_queue_date_session_status_number (queue_date, session_type, status, ticket_number)`
 
 ---
 
@@ -149,18 +166,22 @@
 ### 患者向けAPI
 
 #### `GET /api/queue/status`
-当日の待ち状況を取得する。
+当日の待ち状況および受付状態を取得する。
 
+- Query Params:
+  - `session`（任意、`morning` / `afternoon`。省略時は現在 `open` 中の区分、なければ直近更新された区分）
 - `200 OK`
 ```json
 {
   "queue_date": "2026-12-08",
+  "session": "morning",
+  "reception_status": "open",
   "waiting_count": 5,
   "current_number": 12,
   "calling_numbers": [11, 12]
 }
 ```
-※呼び出し中がなければ `current_number` は `null`、`calling_numbers` は `[]`。
+※呼び出し中がなければ `current_number` は `null`、`calling_numbers` は `[]`。当日まだどの区分も開始されていない場合は `session: null`, `reception_status: "closed"`。
 
 #### `POST /api/tickets`
 順番待ちを登録し、整理番号を発行する。
@@ -168,16 +189,20 @@
 - Request:
 ```json
 {
-  "patient_id": "0000123456"
+  "patient_id": "0000123456",
+  "session": "morning"
 }
 ```
+※`session` は任意（省略時は現在 `open` 中の診療区分に自動割り当て）。
 - バリデーション: `patient_id` は必須・`PatientIDValidator` に適合すること（標準：半角数字 1〜20桁）
-- 二重受付防止: 当日に同じ `patient_id` で `waiting` または `called` のチケットがある場合は `409 Conflict`（`code: "DUPLICATE_ACTIVE_TICKET"`）
+- 受付終了時: 対象区分が `closed`（または受付中の区分なし）の場合は `409 Conflict`（`code: "RECEPTION_CLOSED"`）
+- 二重受付防止: 同一受付日・同一診療区分に同じ `patient_id` で `waiting` または `called` のチケットがある場合は `409 Conflict`（`code: "DUPLICATE_ACTIVE_TICKET"`）
 - `201 Created`
 ```json
 {
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "queue_date": "2026-12-08",
+  "session": "morning",
   "ticket_number": 18,
   "patient_id": "0000123456",
   "status": "waiting",
@@ -209,24 +234,71 @@
 - 未指定・無効・期限切れトークン: `401 Unauthorized`（`code: "UNAUTHORIZED"`）
 - `role: "admin"` を持たないユーザー: `403 Forbidden`（`code: "FORBIDDEN"`）
 
-#### `GET /api/admin/tickets`
-受付一覧を取得する。整理番号の昇順で返却。
+#### `GET /api/admin/sessions`
+指定日の午前診・午後診の受付状態一覧を取得する。
 
 - Query Params:
   - `date`（任意、`YYYY-MM-DD`。省略時は当日 `Asia/Tokyo`）
+- `200 OK`
+```json
+{
+  "queue_date": "2026-12-08",
+  "sessions": [
+    {
+      "queue_date": "2026-12-08",
+      "session": "morning",
+      "status": "open",
+      "opened_at": "2026-12-08T09:00:00+09:00",
+      "closed_at": null,
+      "updated_at": "2026-12-08T09:00:00+09:00"
+    },
+    {
+      "queue_date": "2026-12-08",
+      "session": "afternoon",
+      "status": "closed",
+      "opened_at": null,
+      "closed_at": null,
+      "updated_at": null
+    }
+  ]
+}
+```
+
+#### `POST /api/admin/sessions/open`
+当日の指定診療区分の受付を開始する。
+
+- Request: `{"session": "morning"}`（`morning` / `afternoon`）
+- `200 OK`（更新後の診療区分）
+- `409 Conflict`: 既に受付中（`SESSION_ALREADY_OPEN`）または別区分が受付中（`ANOTHER_SESSION_ALREADY_OPEN`）
+
+#### `POST /api/admin/sessions/close`
+当日の指定診療区分の受付を終了する（新規受付のみ停止。既存チケットの呼び出し・キャンセル・完了更新は継続可能）。
+
+- Request: `{"session": "morning"}`（`morning` / `afternoon`）
+- `200 OK`（更新後の診療区分）
+- `409 Conflict`: 既に受付終了済み（`SESSION_ALREADY_CLOSED`）
+
+#### `GET /api/admin/tickets`
+受付一覧を取得する。診療区分（午前→午後）・整理番号の昇順で返却。
+
+- Query Params:
+  - `date`（任意、`YYYY-MM-DD`。省略時は当日 `Asia/Tokyo`）
+  - `session`（任意、`morning` / `afternoon`）
   - `status`（任意、`waiting` / `called` / `done` / `canceled` / `no_show`）
 - `200 OK`
 ```json
 {
   "queue_date": "2026-12-08",
+  "session": "morning",
   "tickets": [ ... ]
 }
 ```
 
 #### `POST /api/admin/tickets/next`
-当日で最も番号の若い `waiting` チケットを1件取得し、`called` に更新する。
-（同時実行対策として `SELECT ... FOR UPDATE SKIP LOCKED` を使用）
+当日の対象診療区分で最も番号の若い `waiting` チケットを1件取得し、`called` に更新する。
+（同時実行対策として `SELECT ... FOR UPDATE SKIP LOCKED` を使用。受付終了後も呼び出し可能）
 
+- Request（任意）: `{"session": "morning"}`（省略時は現在 `open` 中、なければ直近更新の診療区分を対象）
 - `200 OK`（呼び出したチケット）
 - `404 Not Found`（待機中の患者がいない場合: `code: "NO_WAITING_TICKETS"`）
 

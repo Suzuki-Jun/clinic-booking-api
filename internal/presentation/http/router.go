@@ -9,7 +9,11 @@ import (
 
 // NewRouter は Gin のルーターと全エンドポイントを構成して返す。
 // 管理向けエンドポイント（/api/admin/*）には RequireAdmin ミドルウェアを適用する。
-func NewRouter(ticketHandler *TicketHandler, tokenVerifier domainauth.TokenVerifier) *gin.Engine {
+func NewRouter(
+	ticketHandler *TicketHandler,
+	sessionHandler *SessionHandler,
+	tokenVerifier domainauth.TokenVerifier,
+) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
 
@@ -31,6 +35,10 @@ func NewRouter(ticketHandler *TicketHandler, tokenVerifier domainauth.TokenVerif
 			admin.GET("/tickets", ticketHandler.ListAdminTickets)
 			admin.POST("/tickets/next", ticketHandler.CallNextTicket)
 			admin.PATCH("/tickets/:id/status", ticketHandler.UpdateTicketStatus)
+
+			admin.GET("/sessions", sessionHandler.ListAdminSessions)
+			admin.POST("/sessions/open", sessionHandler.OpenSession)
+			admin.POST("/sessions/close", sessionHandler.CloseSession)
 		}
 	}
 
