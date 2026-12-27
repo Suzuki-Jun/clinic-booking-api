@@ -7,10 +7,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"clinic-booking-api/internal/domain"
 	"github.com/google/uuid"
 )
-
-const queueDateLayout = "2006-01-02"
 
 // TicketID はチケットを一意に識別するUUID値オブジェクト。
 type TicketID struct {
@@ -43,32 +42,17 @@ func (id TicketID) IsZero() bool {
 	return id.value == uuid.Nil
 }
 
-// QueueDate は受付日（YYYY-MM-DD）を表す値オブジェクト。
-type QueueDate struct {
-	value string
-}
+// QueueDate は受付日（YYYY-MM-DD）を表す値オブジェクト（domain.QueueDate のエイリアス）。
+type QueueDate = domain.QueueDate
 
 // NewQueueDate は指定された時刻のローカル日付から QueueDate を生成する。
 func NewQueueDate(t time.Time) QueueDate {
-	return QueueDate{value: t.Format(queueDateLayout)}
+	return domain.NewQueueDate(t)
 }
 
 // ParseQueueDate は YYYY-MM-DD 形式の文字列から QueueDate を生成する。
 func ParseQueueDate(raw string) (QueueDate, error) {
-	s := strings.TrimSpace(raw)
-	parsed, err := time.Parse(queueDateLayout, s)
-	if err != nil || parsed.Format(queueDateLayout) != s {
-		return QueueDate{}, fmt.Errorf("%w: %q", ErrInvalidQueueDate, raw)
-	}
-	return QueueDate{value: s}, nil
-}
-
-func (d QueueDate) String() string {
-	return d.value
-}
-
-func (d QueueDate) IsZero() bool {
-	return d.value == ""
+	return domain.ParseQueueDate(raw)
 }
 
 // TicketNumber は当日の整理番号（1以上の連番）を表す値オブジェクト。

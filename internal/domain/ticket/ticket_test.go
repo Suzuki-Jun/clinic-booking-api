@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	domainsession "clinic-booking-api/internal/domain/session"
 	"clinic-booking-api/internal/domain/ticket"
 )
 
@@ -20,7 +21,7 @@ func newTestTicket(t *testing.T, createdAt time.Time) *ticket.Ticket {
 	if err != nil {
 		t.Fatalf("NewPatientID: %v", err)
 	}
-	tk, err := ticket.NewTicket(id, date, num, patientID, createdAt)
+	tk, err := ticket.NewTicket(id, date, domainsession.SessionMorning, num, patientID, createdAt)
 	if err != nil {
 		t.Fatalf("NewTicket: %v", err)
 	}
@@ -124,7 +125,7 @@ func TestTicket_InvalidTransitions(t *testing.T) {
 			num, _ := ticket.NewTicketNumber(1)
 			patientID, _ := ticket.NewPatientID("0000123456", ticket.DefaultPatientIDValidator())
 
-			tk, err := ticket.Reconstruct(id, date, num, patientID, tc.from, t0, t0)
+			tk, err := ticket.Reconstruct(id, date, domainsession.SessionMorning, num, patientID, tc.from, t0, t0)
 			if err != nil {
 				t.Fatalf("Reconstruct failed: %v", err)
 			}

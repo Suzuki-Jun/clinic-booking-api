@@ -3,7 +3,7 @@
 クリニック全体を対象とした**順番待ち制（整理券方式）**の予約バックエンドAPI。
 Go（Gin + pgx/v5）と PostgreSQL を用い、**DDD 4層アーキテクチャ**で設計・実装しています。
 
-> 本リポジトリは Go での DDD 設計・バックエンド API 実装の学習・検証を目的としたサンプルプロジェクトです（認証機能など本番運用向けの要素はスコープ外としています）。
+> 本リポジトリは Go での DDD 設計・バックエンド API 実装の学習・検証を目的としたサンプルプロジェクトです。
 
 詳細な仕様は [docs/spec.md](./docs/spec.md) を参照してください。
 
@@ -86,12 +86,15 @@ lefthook run test
 | メソッド | パス | 認証 | 説明 |
 | --- | --- | --- | --- |
 | `GET` | `/health` | 不要 | ヘルスチェック |
-| `GET` | `/api/queue/status` | 不要 | 当日の待ち人数・呼び出し中番号を確認 |
-| `POST` | `/api/tickets` | 不要 | 順番待ち受付（整理番号発行） |
+| `GET` | `/api/queue/status` | 不要 | 当日の待ち人数・呼び出し中番号・受付状態を確認（`?session=morning\|afternoon`） |
+| `POST` | `/api/tickets` | 不要 | 順番待ち受付（整理番号発行、`session` 省略時は受付中の区分へ自動割当） |
 | `GET` | `/api/tickets/:id` | 不要 | 自分のチケット状態・待ち人数を確認 |
 | `POST` | `/api/tickets/:id/cancel` | 不要 | 待機中のチケットをキャンセル |
-| `GET` | `/api/admin/tickets` | 必須 (`role: admin`) | 受付一覧を取得（`?date=YYYY-MM-DD&status=...`） |
-| `POST` | `/api/admin/tickets/next` | 必須 (`role: admin`) | 次の待機中患者を呼び出す |
+| `GET` | `/api/admin/sessions` | 必須 (`role: admin`) | 午前診・午後診の受付状態一覧を取得（`?date=YYYY-MM-DD`） |
+| `POST` | `/api/admin/sessions/open` | 必須 (`role: admin`) | 指定診療区分の受付を開始（`{"session":"morning"}`） |
+| `POST` | `/api/admin/sessions/close` | 必須 (`role: admin`) | 指定診療区分の受付を終了（`{"session":"morning"}`） |
+| `GET` | `/api/admin/tickets` | 必須 (`role: admin`) | 受付一覧を取得（`?date=YYYY-MM-DD&session=...&status=...`） |
+| `POST` | `/api/admin/tickets/next` | 必須 (`role: admin`) | 次の待機中患者を呼び出す（`{"session":"morning"}` 任意） |
 | `PATCH` | `/api/admin/tickets/:id/status` | 必須 (`role: admin`) | ステータス更新（`done` / `no_show` 等） |
 
 ### `curl` での動作確認フロー
@@ -100,25 +103,31 @@ lefthook run test
 # 1. ヘルスチェック
 curl -s http://localhost:8080/health
 
-# 2. 患者が順番待ち登録（診察券番号: 半角数字 1〜20桁）
+# 2. 受付スタッフが午前診の受付を開始（Custom Claim に role: "admin" を持つ Firebase ID トークンが必要）
+curl -s -X POST http://localhost:8080/api/admin/sessions/open \
+  -H "Authorization: Bearer <FIREBASE_ID_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"session":"morning"}'
+
+# 3. 患者が順番待ち登録（診察券番号: 半角数字 1〜20桁）
 curl -s -X POST http://localhost:8080/api/tickets \
   -H "Content-Type: application/json" \
   -d '{"patient_id":"0000123456"}'
 
-# 3. 現在の待ち状況確認
+# 4. 現在の待ち状況確認
 curl -s http://localhost:8080/api/queue/status
 
-# 4. 受付スタッフが次の患者を呼び出す（Custom Claim に role: "admin" を持つ Firebase ID トークンが必要）
+# 5. 受付スタッフが次の患者を呼び出す
 curl -s -X POST http://localhost:8080/api/admin/tickets/next \
   -H "Authorization: Bearer <FIREBASE_ID_TOKEN>"
 
-# 5. 受付スタッフが診察完了に更新（<TICKET_ID> を登録時の id に置換）
+# 6. 受付スタッフが診察完了に更新（<TICKET_ID> を登録時の id に置換）
 curl -s -X PATCH http://localhost:8080/api/admin/tickets/<TICKET_ID>/status \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <FIREBASE_ID_TOKEN>" \
   -d '{"status":"done"}'
 
-# 6. 当日の受付一覧確認
-curl -s http://localhost:8080/api/admin/tickets \
+# 7. 当日の受付一覧確認
+curl -s "http://localhost:8080/api/admin/tickets?session=morning" \
   -H "Authorization: Bearer <FIREBASE_ID_TOKEN>"
 ```

@@ -2,6 +2,8 @@ package http
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 
 	appticket "clinic-booking-api/internal/application/ticket"
@@ -10,12 +12,12 @@ import (
 
 // TicketUseCase は HTTP ハンドラーが必要とするチケットユースケースの抽象。
 type TicketUseCase interface {
-	GetQueueStatus(ctx context.Context) (appticket.QueueStatusOutput, error)
+	GetQueueStatus(ctx context.Context, rawSession string) (appticket.QueueStatusOutput, error)
 	Register(ctx context.Context, input appticket.RegisterInput) (appticket.TicketDetailOutput, error)
 	GetByID(ctx context.Context, rawID string) (appticket.TicketDetailOutput, error)
 	Cancel(ctx context.Context, rawID string) (appticket.TicketOutput, error)
 	ListAdmin(ctx context.Context, input appticket.ListAdminInput) (appticket.AdminTicketListOutput, error)
-	CallNext(ctx context.Context) (appticket.TicketOutput, error)
+	CallNext(ctx context.Context, input appticket.CallNextInput) (appticket.TicketOutput, error)
 	UpdateStatus(ctx context.Context, input appticket.UpdateStatusInput) (appticket.TicketOutput, error)
 }
 
@@ -31,6 +33,11 @@ func NewTicketHandler(useCase TicketUseCase) *TicketHandler {
 
 type registerTicketRequest struct {
 	PatientID string `json:"patient_id"`
+	Session   string `json:"session"`
+}
+
+type callNextTicketRequest struct {
+	Session string `json:"session"`
 }
 
 type updateStatusRequest struct {
@@ -39,7 +46,7 @@ type updateStatusRequest struct {
 
 // GetQueueStatus は GET /api/queue/status を処理する。
 func (h *TicketHandler) GetQueueStatus(c *gin.Context) {
-	out, err := h.useCase.GetQueueStatus(c.Request.Context())
+	out, err := h.useCase.GetQueueStatus(c.Request.Context(), c.Query("session"))
 	if err != nil {
 		writeDomainError(c, err)
 		return
@@ -57,6 +64,7 @@ func (h *TicketHandler) RegisterTicket(c *gin.Context) {
 
 	out, err := h.useCase.Register(c.Request.Context(), appticket.RegisterInput{
 		PatientID: req.PatientID,
+		Session:   req.Session,
 	})
 	if err != nil {
 		writeDomainError(c, err)
@@ -88,8 +96,9 @@ func (h *TicketHandler) CancelTicket(c *gin.Context) {
 // ListAdminTickets は GET /api/admin/tickets を処理する。
 func (h *TicketHandler) ListAdminTickets(c *gin.Context) {
 	out, err := h.useCase.ListAdmin(c.Request.Context(), appticket.ListAdminInput{
-		Date:   c.Query("date"),
-		Status: c.Query("status"),
+		Date:    c.Query("date"),
+		Session: c.Query("session"),
+		Status:  c.Query("status"),
 	})
 	if err != nil {
 		writeDomainError(c, err)
@@ -100,7 +109,21 @@ func (h *TicketHandler) ListAdminTickets(c *gin.Context) {
 
 // CallNextTicket は POST /api/admin/tickets/next を処理する。
 func (h *TicketHandler) CallNextTicket(c *gin.Context) {
-	out, err := h.useCase.CallNext(c.Request.Context())
+	var req callNextTicketRequest
+	if c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "リクエストJSONの形式が不正です")
+			return
+		}
+	}
+	session := req.Session
+	if session == "" {
+		session = c.Query("session")
+	}
+
+	out, err := h.useCase.CallNext(c.Request.Context(), appticket.CallNextInput{
+		Session: session,
+	})
 	if err != nil {
 		writeDomainError(c, err)
 		return
